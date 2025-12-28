@@ -1,0 +1,250 @@
+//add time stamp to create table
+//idk if ur allowed to add the entire class object or user object into database, maybe add the componants of them
+package edu.virginia.sde.reviews;
+
+import java.sql.*;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+//USE CUORSE ID TO ASSOCIATE TO THE COURSE, instead of course title
+//make another table of average course ratings
+
+
+public class CourseReviewsDatabase {
+    private static final String DEFAULT_SQLITE_FILE = "coursereviews.db";
+
+    private final String databaseFilename;
+    private Connection connection;
+
+    public CourseReviewsDatabase() {
+        this(DEFAULT_SQLITE_FILE);
+    }
+
+    public CourseReviewsDatabase(String databaseFilename) {
+        this.databaseFilename = databaseFilename;
+    }
+
+    public void connect() throws SQLException {
+        if (connection != null && !connection.isClosed()) {
+            throw new IllegalStateException("The database connection is already active");
+        }
+        connection = DriverManager.getConnection("jdbc:sqlite:" + databaseFilename);
+        PreparedStatement preparedStatement = connection.prepareStatement("PRAGMA foreign_keys=ON");
+        preparedStatement.execute();
+
+        connection.setAutoCommit(false);
+    }
+
+    public void disconnect() throws SQLException {
+        if (connection.isClosed()) {
+            throw new IllegalStateException("Connection is already closed");
+        }
+        connection.close();
+    }
+
+    public void commit() throws SQLException {
+        if (connection.isClosed()) {
+            throw new IllegalStateException("Connection is already closed");
+        }
+        connection.commit();
+    }
+
+    public void rollback() throws SQLException {
+        if (connection.isClosed()) {
+            throw new IllegalStateException("Connection is already closed");
+        }
+        connection.rollback();
+    }
+
+    public void createTablesIfNeeded() throws SQLException {
+        if (connection.isClosed()) {
+            throw new IllegalStateException("Connection is already closed");
+        }
+        createCourseReviewsTable();
+
+    }
+    //coursereviews table must have
+    //- key
+    //- class (mnemonic, number, and title)
+    //- rating
+    //- timestamp
+    //- username/id(should not be visvible tho)
+    //- comment (optional4)
+    private void createCourseReviewsTable() throws SQLException {
+        try(PreparedStatement preparedStatement = connection.prepareStatement("""
+                CREATE TABLE IF NOT EXISTS CourseReviews (
+                Key INTEGER PRIMARY KEY,
+                CourseName TEXT NOT NULL,
+                UserName TEXT NOT NULL,
+                Rating INTEGER NOT NULL CHECK(Rating >= 1 AND RATING <= 5),
+                Comment TEXT,
+                Timestamp DATETIME NOT NULL,
+                UNIQUE(Course, User)
+
+                ) STRICT;
+                """)) {
+            preparedStatement.executeUpdate();
+        }
+
+    }
+
+
+//    public int getNextStudentID() throws SQLException {
+//        try(PreparedStatement selectNextId = connection.prepareStatement("""
+//                SELECT Max(StudentId) + 1 AS NextID FROM Students;"""
+//        )) {
+//            ResultSet resultSet = selectNextId.executeQuery();
+//            resultSet.next();
+//            return resultSet.getInt("NextID");
+//        }
+//    }
+//
+
+//confused about using the generated keys-like when it gets its own key in the database, the actual java review object needs to be updated
+    public void addNewReview(Review review) throws SQLException{
+        try(PreparedStatement reviewInsert = connection.prepareStatement("""
+                INSERT INTO CourseReviews(CourseName, User, Rating, Comment,Timestamp)
+                    VALUES(?, ?, ?, ?, ?);""", Statement.RETURN_GENERATED_KEYS
+        )) {
+            reviewInsert.setString(1, review.getCourseName());
+            reviewInsert.setString(2, review.getUserName());
+            reviewInsert.setInt(3, review.getRating());
+            reviewInsert.setString(4, review.getComment()); //this should be set to null if there is no comment
+            reviewInsert.setTimestamp(5, review.getTimestamp());
+
+            reviewInsert.executeUpdate();
+
+
+        }
+    }
+
+
+
+    public List<Review> getAllReviews() throws SQLException {
+        try(PreparedStatement selectReview = connection.prepareStatement("""
+            SELECT Key FROM CourseReviews
+                """)) {
+            //selectReview.setString(1, course.getName());
+            ResultSet resultSet = selectReview.executeQuery();
+
+            List<Review> reviews = new ArrayList<>();
+            while(resultSet.next()) {
+                int key = resultSet.getInt("Key");
+                Optional<Review> optionalReview = getReview(key);
+                optionalReview.ifPresent( review -> reviews.add(review) );
+            }
+            return reviews;
+        }
+
+    }
+    //get review method modified from getstudent method in day 19 notes
+    public Optional<Review> getReview(int reviewKey) throws SQLException {
+        try(PreparedStatement selectReview = connection.prepareStatement("""
+                SELECT Key
+                    FROM CourseReviews
+                    WHERE Key = ?
+                """)) {
+            selectReview.setInt(1, reviewKey);
+
+            ResultSet resultSet = selectReview.executeQuery();
+
+            // check if result set is empty - if it is, .next() returns false
+            if (!resultSet.next()) {
+                return Optional.empty();
+            }
+
+            // otherwise .next() is pointing at the student
+            int key = resultSet.getInt("Key");
+            String courseName = resultSet.getString("CourseName");
+            String userName = resultSet.getString("UserName");
+            int rating = resultSet.getInt("Rating");
+            String comment = resultSet.getString("Comment");
+            Timestamp timestamp = resultSet.getTimestamp("Timestamp");
+            return Optional.of(new Review(key, courseName, userName, rating, comment, timestamp));
+        }
+    }
+
+//following 2 methodes modified from getStudentByCourse in day 19 notes
+    public List<Review> getReviewsByCourse(Course course) throws SQLException {
+        try(PreparedStatement selectReview = connection.prepareStatement("""
+            SELECT Key FROM CourseReviews
+                WHERE CourseName = ?
+            """)) {
+            selectReview.setString(1, course.getName());
+            ResultSet resultSet = selectReview.executeQuery();
+
+            List<Review> reviews = new ArrayList<>();
+            while(resultSet.next()) {
+                int key = resultSet.getInt("Key");
+                Optional<Review> optionalReview = getReview(key);
+                optionalReview.ifPresent( review -> reviews.add(review) );
+            }
+            return reviews;
+        } }
+
+    public double getAvgRatingByCourse(Course course) throws SQLException {
+        List<Review> reviews = getReviewsByCourse(course); //makes list of reviews of that course
+        double sum = 0;
+        for(Review review : reviews) {
+            sum += review.getRating(); //sum will be sum of all ratings of that course
+
+        }
+        return sum/reviews.size(); //calculate average
+    }
+//get reviews by user method
+public List<Review> getReviewsByUser(String userName) throws SQLException {
+    try(PreparedStatement selectReview = connection.prepareStatement("""
+            SELECT Key FROM CourseReviews
+                WHERE UserName = ?
+            """)) {
+        selectReview.setString(1, userName);
+        ResultSet resultSet = selectReview.executeQuery();
+
+        List<Review> reviews = new ArrayList<>();
+        while(resultSet.next()) {
+            int key = resultSet.getInt("Key");
+            Optional<Review> optionalReview = getReview(key);
+            optionalReview.ifPresent( review -> reviews.add(review) );
+        }
+        return reviews;
+    }
+
+}
+
+//
+    public void upsertReview(Review review) throws SQLException{
+        try(PreparedStatement reviewUpsert = connection.prepareStatement("""
+                INSERT INTO CourseReviews(Key, CourseName, User, Rating, Comment,Timestamp)
+                    VALUES(?, ?, ?, ?) ON CONFLICT(Key) DO UPDATE
+                        SET CourseName = excluded.CourseName,
+                            UserName = excluded.User,
+                            Rating = excluded.Rating,
+                            Comment = excluded.Comment,
+                            Timestamp = excluded.Timestamp
+
+                ;"""
+        )) {
+            //Values
+            reviewUpsert.setInt(1, review.getKey());
+            reviewUpsert.setString(2, review.getCourseName());
+            reviewUpsert.setString(3, review.getUserName());
+            reviewUpsert.setInt(4, review.getRating());
+            reviewUpsert.setString(5, review.getComment());
+            reviewUpsert.setTimestamp(6, review.getTimestamp());
+
+            reviewUpsert.executeUpdate();
+        }
+    }
+    public void deleteReview(Review review) throws SQLException {
+        int key = review.getKey();
+        try (PreparedStatement ps = connection.prepareStatement("""
+            DELETE FROM CourseReviews
+            WHERE Key = key;
+            """)) {
+            ps.executeUpdate();
+        }
+
+    }
+
+
+}

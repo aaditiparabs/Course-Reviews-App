@@ -1,0 +1,249 @@
+//add time stamp to create table
+//idk if ur allowed to add the entire class object or user object into database, maybe add the componants of them
+package edu.virginia.sde.reviews;
+//in reviews database, every time you call the add review method or delete review you should be updating the average and store in a database++
+import java.sql.*;
+import java.util.ArrayList;
+import java.util.List;
+
+public class ReviewsDatabase {
+    private static final String DEFAULT_SQLITE_FILE = "reviews.db";
+
+    private final String databaseFilename;
+    private Connection connection;
+
+    public ReviewsDatabase() {
+        this(DEFAULT_SQLITE_FILE);
+    }
+
+    public ReviewsDatabase(String databaseFilename) {
+        this.databaseFilename = databaseFilename;
+        try {
+            connect();
+            createTablesIfNeeded();
+        }
+        catch (SQLException e) {
+            e.printStackTrace();
+        }
+    }
+
+    public void connect() throws SQLException {
+        if (connection != null && !connection.isClosed()) {
+            throw new IllegalStateException("The database connection is already active");
+        }
+        connection = DriverManager.getConnection("jdbc:sqlite:" + databaseFilename);
+        PreparedStatement preparedStatement = connection.prepareStatement("PRAGMA foreign_keys=ON");
+        preparedStatement.execute();
+
+        connection.setAutoCommit(false);
+    }
+
+    public void disconnect() throws SQLException {
+        if (connection.isClosed()) {
+            throw new IllegalStateException("Connection is already closed");
+        }
+        connection.close();
+    }
+
+    public void commit() throws SQLException {
+        if (connection.isClosed()) {
+            throw new IllegalStateException("Connection is already closed");
+        }
+        connection.commit();
+    }
+
+    public void rollback() throws SQLException {
+        if (connection.isClosed()) {
+            throw new IllegalStateException("Connection is already closed");
+        }
+        connection.rollback();
+    }
+
+    public void createTablesIfNeeded() throws SQLException {
+        if (connection.isClosed()) {
+            throw new IllegalStateException("Connection is already closed");
+        }
+        createCourseReviewsTable();
+
+    }
+
+    private void createCourseReviewsTable() throws SQLException {
+        try(PreparedStatement preparedStatement = connection.prepareStatement("""
+                CREATE TABLE IF NOT EXISTS Reviews (
+                ID INTEGER PRIMARY KEY AUTOINCREMENT,
+                Username TEXT NOT NULL,
+                CourseID INTEGER NOT NULL,
+                Rating INTEGER NOT NULL CHECK(Rating >= 1 AND RATING <= 5),
+                Comment TEXT,
+                Timestamp TEXT NOT NULL,
+                FOREIGN KEY (Username) REFERENCES users(username),
+                FOREIGN KEY (CourseID) REFERENCES courses(course_id),
+                UNIQUE(CourseID, Username)
+                ) STRICT;
+                """)) {
+            preparedStatement.executeUpdate();
+        }
+
+    }
+
+    public void addReview(String username, int courseID, int rating, String comment) throws SQLException{
+        createTablesIfNeeded();
+        try(PreparedStatement reviewInsert = connection.prepareStatement("""
+                INSERT INTO Reviews(Username, CourseID, Rating, Comment, Timestamp)
+                   VALUES(?, ?, ?, ?, ?);"""
+        )) {
+            reviewInsert.setString(1, username);
+            reviewInsert.setInt(2, courseID);
+            reviewInsert.setInt(3, rating);
+            reviewInsert.setString(4, comment);
+            reviewInsert.setTimestamp(5, new Timestamp(System.currentTimeMillis()));
+            reviewInsert.executeUpdate();
+            commit();
+        }
+    }
+
+    public void deleteReview(String username, int courseID) throws SQLException{
+        try(PreparedStatement preparedStatement = connection.prepareStatement("""
+            DELETE FROM Reviews WHERE Username = ? and CourseID = ?;
+        """)){
+            preparedStatement.setString(1, username);
+            preparedStatement.setInt(2, courseID);
+            preparedStatement.executeUpdate();
+            commit();
+        } catch (SQLException e){
+            e.printStackTrace();
+            System.out.println("error deleting review");
+        }
+    }
+
+    public void editReview(String username, int courseID, int rating, String comment) throws SQLException{
+        try(PreparedStatement preparedStatement = connection.prepareStatement("""
+                UPDATE Reviews SET Rating = ?, Comment = ?, Timestamp = ? WHERE Username = ? AND CourseID = ?;
+                """)){
+            preparedStatement.setInt(1,rating);
+            preparedStatement.setString(2,comment);
+            preparedStatement.setTimestamp(3, new Timestamp(System.currentTimeMillis()));
+            preparedStatement.setString(4,username);
+            preparedStatement.setInt(5,courseID);
+
+            preparedStatement.executeUpdate();
+            commit();
+        }
+    }
+
+    //checks if the user reviewed that course already
+//    public boolean checkIfUserReviewExists(String username, int courseID) throws SQLException{
+//        try(PreparedStatement preparedStatement = connection.prepareStatement("""
+//                SELECT COUNT(*) FROM reviews WHERE Username = ? and CourseID = ?;
+//                """)){
+//
+//            preparedStatement.setString(1, username);
+//            preparedStatement.setInt(2, courseID);
+//            int rs = preparedStatement.executeUpdate();
+//
+//            if (rs > 0){
+//                return true;
+//            }
+//            return false;
+//        }
+//
+//    }
+
+    public boolean checkIfUserReviewExists(String username, int courseID) throws SQLException {
+        try (PreparedStatement preparedStatement = connection.prepareStatement("""
+            SELECT COUNT(*) AS count FROM Reviews WHERE Username = ? AND CourseID = ?;
+        """)) {
+
+            // Set parameters
+            preparedStatement.setString(1, username);
+            preparedStatement.setInt(2, courseID);
+
+            // Execute query and retrieve results
+            try (ResultSet rs = preparedStatement.executeQuery()) {
+                if (rs.next()) {
+                    int count = rs.getInt("count");
+                    System.out.println("Query executed successfully. Count: " + count);
+                    return count > 0;
+                }
+                System.out.println("Query executed, but no result found.");
+                return false;
+            }
+
+        } catch (SQLException e) {
+            System.err.println("SQL Exception occurred in checkIfUserReviewExists:");
+            System.err.println("Message: " + e.getMessage());
+            System.err.println("SQL State: " + e.getSQLState());
+            System.err.println("Error Code: " + e.getErrorCode());
+            throw e; // Re-throwing to ensure the calling method is aware of the failure
+        } catch (Exception e) {
+            System.err.println("Unexpected exception occurred in checkIfUserReviewExists:");
+            e.printStackTrace();
+            throw new SQLException("Unexpected exception in checkIfUserReviewExists", e);
+        }
+    }
+
+
+    //returns all reviews of one course
+    public List<Review> getReviewsByCourse(int courseID) throws SQLException{
+        List<Review> reviews = new ArrayList<>();
+        try(PreparedStatement preparedStatement = connection.prepareStatement("""
+                SELECT Username, Rating, Comment, Timestamp FROM Reviews WHERE CourseID = ?
+                """
+            )) {
+            preparedStatement.setInt(1,courseID);
+            ResultSet rs = preparedStatement.executeQuery();
+
+            while(rs.next()) {
+                String username = rs.getString("Username");
+                Integer rating = rs.getInt("Rating");
+                String comment = rs.getString("Comment");
+                Timestamp timestamp = rs.getTimestamp("Timestamp");
+
+                reviews.add(new Review(username,courseID,rating,comment,timestamp));
+            }
+            return reviews;
+        }
+    }
+
+
+
+//    public List<Review> getReviewsByMnemAndNum(String mnemonic, int num) throws SQLException {
+//        try(PreparedStatement selectReview = connection.prepareStatement("""
+//            SELECT Key FROM CourseReviews
+//                WHERE CourseName = ?
+//            """)) {
+//            selectReview.setString(1, course.getName());
+//            ResultSet resultSet = selectReview.executeQuery();
+//
+//            List<Review> reviews = new ArrayList<>();
+//            while(resultSet.next()) {
+//                int key = resultSet.getInt("Key");
+//                Optional<Review> optionalReview = getReview(key);
+//                optionalReview.ifPresent( review -> reviews.add(review) );
+//            }
+//            return reviews;
+//        } }
+    //returns all reviews of one user
+    public List<Review> getReviewsByUser(String username) throws SQLException{
+        List<Review> reviews = new ArrayList<>();
+        try(PreparedStatement preparedStatement = connection.prepareStatement("""
+                SELECT CourseID, Rating, Comment, Timestamp FROM Reviews WHERE Username = ?
+                """
+            )) {
+            preparedStatement.setString(1,username);
+            ResultSet rs = preparedStatement.executeQuery();
+
+            while(rs.next()) {
+                Integer courseID = rs.getInt("CourseID");
+                Integer rating = rs.getInt("Rating");
+                String comment = rs.getString("Comment");
+                Timestamp timestamp = rs.getTimestamp("Timestamp");
+
+                reviews.add(new Review(username,courseID,rating,comment,timestamp));
+            }
+            return reviews;
+        }
+
+
+    }
+}
